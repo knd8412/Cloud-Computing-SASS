@@ -13,3 +13,5 @@ __pycache__/
 
 # Ultralytics / model artifacts (if they appear)
 runs/
+
+*.pt
