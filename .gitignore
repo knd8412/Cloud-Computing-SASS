@@ -1,0 +1,15 @@
+# Python virtual env
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Test caches
+.pytest_cache/
+
+# OS files
+.DS_Store
+
+# Ultralytics / model artifacts (if they appear)
+runs/
