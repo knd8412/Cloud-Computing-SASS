@@ -14,9 +14,10 @@ class GenerateRequest(BaseModel):
     prompt: str
 
 
-@app.get("/healthz")
-def healthz():
+@app.get("/check-up")
+def check_up():
     return {"status": "ok"}
+
 
 
 @app.post("/generate")

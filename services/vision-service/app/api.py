@@ -32,10 +32,11 @@ def run_yolo_on_path(image_path: str) -> List[dict]:
     return detections
 
 
-@app.get("/healthz")
-def healthz():
+@app.get("/check-up")
+def check_up():
     """Simple health check."""
     return {"status": "ok"}
+
 
 
 @app.post("/predict-image")
