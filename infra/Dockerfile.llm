@@ -1,0 +1,11 @@
+# --- Base image
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Copy the LLM service code into the image
+COPY services/llm-service /app/services/llm-service
+
+# Default command: run the bitnet_inference script with a prompt argument
+# Example: docker run --rm llm-service "hello from container"
+ENTRYPOINT ["python", "services/llm-service/app/bitnet_inference.py"]

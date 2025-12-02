@@ -1,0 +1,23 @@
+# --- Base image: small Debian + Python 3.11 ---
+FROM python:3.11-slim
+
+# --- Install system packages that YOLO / OpenCV need ---
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg libsm6 libxext6 && \
+    rm -rf /var/lib/apt/lists/*
+
+# --- Set working directory inside the container ---
+WORKDIR /app
+
+# --- Install Python dependencies (CPU-only torch + ultralytics) ---
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
+    pip install --no-cache-dir ultralytics
+
+# --- Copy only the code we need into the image ---
+COPY services/vision-service /app/services/vision-service
+COPY data /app/data
+
+# --- Default command: run YOLO on an image path argument ---
+# Example: docker run --rm vision-service data/bus.jpg
+ENTRYPOINT ["python", "services/vision-service/app/yolo_inference.py"]
