@@ -4,6 +4,15 @@ from typing import List, Optional
 
 from fastapi import FastAPI, UploadFile, File, Query
 from ultralytics import YOLO
+from pydantic import BaseModel
+
+
+from firebase_store import (
+    save_output as fb_save_output,
+    list_outputs as fb_list_outputs,
+    update_output as fb_update_output,
+    delete_output as fb_delete_output,
+)
 
 from db import save_request, get_recent_requests
 
@@ -60,12 +69,21 @@ async def predict_image(file: UploadFile = File(...)):
     #save this request in the SQLite DB
     save_request(filename=file.filename, detections=detections)
 
-    return {
-        "filename": file.filename,
-        "num_detections": len(detections),
-        "detections": detections,
-    }
+    firebase_id = fb_save_output(filename=file.filename, detections=detections)
 
+    return {
+    "filename": file.filename,
+    "num_detections": len(detections),
+    "detections": detections,
+    "firebase_id": firebase_id,
+}
+
+
+class VisionUpdateRequest(BaseModel):
+    # you can extend this later (e.g. tags: List[str] | None)
+    user_notes: Optional[str] = None
+
+    
 @app.get("/history")
 def get_history(limit: int = Query(50, ge=1, le=500)):
     """
@@ -73,4 +91,37 @@ def get_history(limit: int = Query(50, ge=1, le=500)):
     """
     items = get_recent_requests(limit=limit)
     return {"count": len(items), "items": items}
+
+@app.get("/firebase-items")
+def list_firebase_items(limit: int = Query(50, ge=1, le=200)):
+    """
+    List recent outputs stored in Firebase.
+    """
+    items = fb_list_outputs(limit=limit)
+    return {"count": len(items), "items": items}
+
+
+@app.put("/firebase-items/{item_id}")
+def update_firebase_item(item_id: str, body: VisionUpdateRequest):
+    """
+    Update a Firebase record (e.g. add user_notes).
+    """
+    updates = {}
+    if body.user_notes is not None:
+        updates["user_notes"] = body.user_notes
+
+    if not updates:
+        return {"status": "no_fields_to_update"}
+
+    fb_update_output(item_id, updates)
+    return {"status": "updated", "id": item_id, "updates": updates}
+
+
+@app.delete("/firebase-items/{item_id}")
+def delete_firebase_item(item_id: str):
+    """
+    Delete a Firebase record by its ID.
+    """
+    fb_delete_output(item_id)
+    return {"status": "deleted", "id": item_id}
 

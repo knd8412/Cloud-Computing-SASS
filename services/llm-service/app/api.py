@@ -1,10 +1,14 @@
-from fastapi import FastAPI
-from fastapi import Query
+from fastapi import FastAPI, Query
 from pydantic import BaseModel
 
 from bitnet_inference import run_llm
 from db import save_request, get_recent_requests
-
+from firebase_store import (
+    save_output as fb_save_output,
+    list_outputs as fb_list_outputs,
+    update_output as fb_update_output,
+    delete_output as fb_delete_output,
+)
 
 
 app = FastAPI(
@@ -16,6 +20,10 @@ app = FastAPI(
 
 class GenerateRequest(BaseModel):
     prompt: str
+
+class LLMUpdateRequest(BaseModel):
+    user_notes: str | None = None
+
 
 
 @app.get("/check-up")
@@ -35,7 +43,9 @@ def generate(req: GenerateRequest):
     #save this request in the SQLite DB
     save_request(prompt=req.prompt, response=response)
 
-    return {"response": response}
+    firebase_id = fb_save_output(prompt=req.prompt, response=response)
+
+    return {"response": response, "firebase_id": firebase_id}
 
 @app.get("/history")
 def history(limit: int = Query(50, ge=1, le=500)):
@@ -44,3 +54,28 @@ def history(limit: int = Query(50, ge=1, le=500)):
     """
     items = get_recent_requests(limit=limit)
     return {"count": len(items), "items": items}
+
+@app.get("/firebase-items")
+def list_firebase_items(limit: int = Query(50, ge=1, le=200)):
+    items = fb_list_outputs(limit=limit)
+    return {"count": len(items), "items": items}
+
+
+@app.put("/firebase-items/{item_id}")
+def update_firebase_item(item_id: str, body: LLMUpdateRequest):
+    updates: dict = {}
+    if body.user_notes is not None:
+        updates["user_notes"] = body.user_notes
+
+    if not updates:
+        return {"status": "no_fields_to_update"}
+
+    fb_update_output(item_id, updates)
+    return {"status": "updated", "id": item_id, "updates": updates}
+
+
+@app.delete("/firebase-items/{item_id}")
+def delete_firebase_item(item_id: str):
+    fb_delete_output(item_id)
+    return {"status": "deleted", "id": item_id}
+
