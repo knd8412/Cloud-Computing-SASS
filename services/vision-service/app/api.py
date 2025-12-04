@@ -1,9 +1,11 @@
 from pathlib import Path
 import tempfile
-from typing import List
+from typing import List, Optional
 
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, Query
 from ultralytics import YOLO
+
+from db import save_request, get_recent_requests
 
 app = FastAPI(
     title="Vision Service",
@@ -55,9 +57,20 @@ async def predict_image(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     detections = run_yolo_on_path(tmp_path)
+    #save this request in the SQLite DB
+    save_request(filename=file.filename, detections=detections)
 
     return {
         "filename": file.filename,
         "num_detections": len(detections),
         "detections": detections,
     }
+
+@app.get("/history")
+def get_history(limit: int = Query(50, ge=1, le=500)):
+    """
+    Return up to `limit` most recent vision requests from the database.
+    """
+    items = get_recent_requests(limit=limit)
+    return {"count": len(items), "items": items}
+
