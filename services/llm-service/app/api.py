@@ -2,6 +2,7 @@ from fastapi import FastAPI, Query
 from pydantic import BaseModel
 
 from bitnet_inference import run_llm
+from messaging import start_background_consumer
 from db import save_request, get_recent_requests
 from firebase_store import (
     save_output as fb_save_output,
@@ -14,9 +15,15 @@ from firebase_store import (
 app = FastAPI(
     title="LLM Service",
     version="0.1.0",
-    description="Placeholder BitNet LLM service that echoes prompts."
+    description="Placeholder BitNet LLM service that echoes prompts and processes RabbitMQ messages."
 )
 
+@app.on_event("startup")
+def startup_event():
+    try:
+        start_background_consumer()
+    except Exception as e:
+        print(f"[llm-service] Could not start RabbitMQ consumer: {e}")
 
 class GenerateRequest(BaseModel):
     prompt: str

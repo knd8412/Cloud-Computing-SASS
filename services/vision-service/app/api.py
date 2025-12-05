@@ -6,7 +6,6 @@ from fastapi import FastAPI, UploadFile, File, Query
 from ultralytics import YOLO
 from pydantic import BaseModel
 
-
 from firebase_store import (
     save_output as fb_save_output,
     list_outputs as fb_list_outputs,
@@ -15,6 +14,8 @@ from firebase_store import (
 )
 
 from db import save_request, get_recent_requests
+from messaging import publish_detections
+
 
 app = FastAPI(
     title="Vision Service",
@@ -66,17 +67,27 @@ async def predict_image(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     detections = run_yolo_on_path(tmp_path)
-    #save this request in the SQLite DB
+
+    # Save to SQLite
     save_request(filename=file.filename, detections=detections)
 
+    # Save to Firebase
     firebase_id = fb_save_output(filename=file.filename, detections=detections)
 
+    # publish detections to RabbitMQ for LLM post-processing
+    try:
+        publish_detections(file.filename, detections)
+    except Exception as e:
+        # For coursework it's fine to just log and continue
+        print(f"[vision-service] Failed to publish to RabbitMQ: {e}")
+
     return {
-    "filename": file.filename,
-    "num_detections": len(detections),
-    "detections": detections,
-    "firebase_id": firebase_id,
-}
+        "filename": file.filename,
+        "num_detections": len(detections),
+        "detections": detections,
+        "firebase_id": firebase_id,
+    }
+
 
 
 class VisionUpdateRequest(BaseModel):

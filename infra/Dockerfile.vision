@@ -8,12 +8,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Base workdir
 WORKDIR /app
 
-# Install Python deps: torch CPU, ultralytics, fastapi, uvicorn, file uploads
+# Install Python deps: torch CPU, ultralytics, fastapi, uvicorn, file uploads, firebase
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir \
         torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir \
-        ultralytics fastapi uvicorn[standard] python-multipart
+        ultralytics fastapi uvicorn[standard] python-multipart firebase-admin pika
 
 # Copy code and data
 COPY services/vision-service /app/services/vision-service

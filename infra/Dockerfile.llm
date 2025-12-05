@@ -3,12 +3,11 @@ FROM python:3.11-slim
 WORKDIR /app
 
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir fastapi uvicorn[standard]
+    pip install --no-cache-dir \
+        fastapi uvicorn[standard] pika firebase-admin
 
-# Copy LLM service code
 COPY services/llm-service /app/services/llm-service
 
-# Switch to app folder
 WORKDIR /app/services/llm-service/app
 
 EXPOSE 8001
