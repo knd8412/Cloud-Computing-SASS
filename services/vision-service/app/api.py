@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 from typing import List, Optional
 
-from fastapi import FastAPI, UploadFile, File, Query
+from fastapi import FastAPI, UploadFile, File, Query, Depends
 from ultralytics import YOLO
 from pydantic import BaseModel
 
@@ -15,6 +15,7 @@ from firebase_store import (
 
 from db import save_request, get_recent_requests
 from messaging import publish_detections
+from auth import get_current_user
 
 
 app = FastAPI(
@@ -43,6 +44,18 @@ def run_yolo_on_path(image_path: str) -> List[dict]:
 
     return detections
 
+@app.get("/auth/me")
+def auth_me(current_user: dict = Depends(get_current_user)):
+    """
+    Return current Firebase user info for this service.
+    """
+    return {
+        "uid": current_user.get("uid"),
+        "email": current_user.get("email"),
+        "firebase_claims": current_user,
+    }
+
+
 
 @app.get("/check-up")
 def check_up():
@@ -52,7 +65,7 @@ def check_up():
 
 
 @app.post("/predict-image")
-async def predict_image(file: UploadFile = File(...)):
+async def predict_image(file: UploadFile = File(...),current_user: dict = Depends(get_current_user)):
     """
     Accept an uploaded image and run YOLO11n on it.
     Returns a JSON list of detections.
@@ -91,12 +104,11 @@ async def predict_image(file: UploadFile = File(...)):
 
 
 class VisionUpdateRequest(BaseModel):
-    # you can extend this later (e.g. tags: List[str] | None)
     user_notes: Optional[str] = None
 
     
 @app.get("/history")
-def get_history(limit: int = Query(50, ge=1, le=500)):
+def get_history(limit: int = Query(50, ge=1, le=500),current_user: dict = Depends(get_current_user)):
     """
     Return up to `limit` most recent vision requests from the database.
     """
@@ -104,7 +116,7 @@ def get_history(limit: int = Query(50, ge=1, le=500)):
     return {"count": len(items), "items": items}
 
 @app.get("/firebase-items")
-def list_firebase_items(limit: int = Query(50, ge=1, le=200)):
+def list_firebase_items(limit: int = Query(50, ge=1, le=200),current_user: dict = Depends(get_current_user)):
     """
     List recent outputs stored in Firebase.
     """
@@ -113,7 +125,7 @@ def list_firebase_items(limit: int = Query(50, ge=1, le=200)):
 
 
 @app.put("/firebase-items/{item_id}")
-def update_firebase_item(item_id: str, body: VisionUpdateRequest):
+def update_firebase_item(item_id: str, body: VisionUpdateRequest,current_user: dict = Depends(get_current_user)):
     """
     Update a Firebase record (e.g. add user_notes).
     """
@@ -129,7 +141,7 @@ def update_firebase_item(item_id: str, body: VisionUpdateRequest):
 
 
 @app.delete("/firebase-items/{item_id}")
-def delete_firebase_item(item_id: str):
+def delete_firebase_item(item_id: str,current_user: dict = Depends(get_current_user)):
     """
     Delete a Firebase record by its ID.
     """

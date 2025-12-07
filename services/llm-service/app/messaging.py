@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import time
 
 import pika
 
@@ -41,14 +42,27 @@ def _callback(ch, method, properties, body):
 
 
 def consume_forever():
-    connection = _get_connection()
-    channel = connection.channel()
-    channel.queue_declare(queue=QUEUE_NAME, durable=True)
-    channel.basic_qos(prefetch_count=1)
-    channel.basic_consume(queue=QUEUE_NAME, on_message_callback=_callback)
+    """
+    Keep trying to connect to RabbitMQ and consume messages.
+    This handles the case where RabbitMQ isn't ready yet when
+    the service starts.
+    """
+    while True:
+        try:
+            print("[llm-worker] Connecting to RabbitMQ...")
+            connection = _get_connection()
+            channel = connection.channel()
+            channel.queue_declare(queue=QUEUE_NAME, durable=True)
+            channel.basic_qos(prefetch_count=1)
+            channel.basic_consume(queue=QUEUE_NAME, on_message_callback=_callback)
 
-    print("[llm-worker] Waiting for messages from RabbitMQ...")
-    channel.start_consuming()
+            print("[llm-worker] Waiting for messages from RabbitMQ...")
+            channel.start_consuming()
+
+        except Exception as e:
+            print(f"[llm-worker] Connection error: {e}. Retrying in 5 seconds...")
+            # Wait a bit before retrying
+            time.sleep(5)
 
 
 def start_background_consumer():

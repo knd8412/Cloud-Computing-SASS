@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Depends
 from pydantic import BaseModel
 
 from bitnet_inference import run_llm
@@ -10,6 +10,7 @@ from firebase_store import (
     update_output as fb_update_output,
     delete_output as fb_delete_output,
 )
+from auth import get_current_user, create_user
 
 
 app = FastAPI(
@@ -17,6 +18,10 @@ app = FastAPI(
     version="0.1.0",
     description="Placeholder BitNet LLM service that echoes prompts and processes RabbitMQ messages."
 )
+
+class RegisterBody(BaseModel):
+    email: str
+    password: str
 
 @app.on_event("startup")
 def startup_event():
@@ -40,7 +45,7 @@ def check_up():
 
 
 @app.post("/generate")
-def generate(req: GenerateRequest):
+def generate(req: GenerateRequest,current_user: dict = Depends(get_current_user)):
     """
     Accept a JSON body: {"prompt": "..."}
     Return the model's response as JSON.
@@ -55,7 +60,7 @@ def generate(req: GenerateRequest):
     return {"response": response, "firebase_id": firebase_id}
 
 @app.get("/history")
-def history(limit: int = Query(50, ge=1, le=500)):
+def history(limit: int = Query(50, ge=1, le=500),current_user: dict = Depends(get_current_user)):
     """
     Return up to `limit` most recent LLM requests from the database.
     """
@@ -63,13 +68,13 @@ def history(limit: int = Query(50, ge=1, le=500)):
     return {"count": len(items), "items": items}
 
 @app.get("/firebase-items")
-def list_firebase_items(limit: int = Query(50, ge=1, le=200)):
+def list_firebase_items(limit: int = Query(50, ge=1, le=200),current_user: dict = Depends(get_current_user)):
     items = fb_list_outputs(limit=limit)
     return {"count": len(items), "items": items}
 
 
-@app.put("/firebase-items/{item_id}")
-def update_firebase_item(item_id: str, body: LLMUpdateRequest):
+@app.patch("/firebase-items/{item_id}")
+def update_firebase_item(item_id: str, body: LLMUpdateRequest,current_user: dict = Depends(get_current_user)):
     updates: dict = {}
     if body.user_notes is not None:
         updates["user_notes"] = body.user_notes
@@ -82,7 +87,29 @@ def update_firebase_item(item_id: str, body: LLMUpdateRequest):
 
 
 @app.delete("/firebase-items/{item_id}")
-def delete_firebase_item(item_id: str):
+def delete_firebase_item(item_id: str,current_user: dict = Depends(get_current_user)):
     fb_delete_output(item_id)
     return {"status": "deleted", "id": item_id}
+
+
+@app.post("/auth/register")
+def register_user(body: RegisterBody):
+    """
+    Create a new Firebase Authentication user.
+    """
+    user = create_user(body.email, body.password)
+    return {"uid": user.uid, "email": user.email}
+
+
+@app.get("/auth/me")
+def auth_me(current_user: dict = Depends(get_current_user)):
+    """
+    Return basic info about the currently authenticated user.
+    """
+    return {
+        "uid": current_user.get("uid"),
+        "email": current_user.get("email"),
+        "firebase_claims": current_user,
+    }
+
 
