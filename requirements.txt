@@ -6,3 +6,5 @@ uvicorn[standard]
 python-multipart
 firebase-admin
 pika
+transformers
+accelerate

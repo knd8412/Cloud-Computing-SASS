@@ -15,6 +15,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir \
         ultralytics fastapi uvicorn[standard] python-multipart firebase-admin pika
 
+        
+RUN python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
+
 # Copy code and data
 COPY services/vision-service /app/services/vision-service
 COPY data /app/data

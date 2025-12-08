@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+import logging
 from typing import List, Optional
 
 from fastapi import FastAPI, UploadFile, File, Query, Depends
@@ -23,6 +24,14 @@ app = FastAPI(
     version="0.1.0",
     description="YOLO11n-based vision API that runs object detection on uploaded images."
 )
+
+logger = logging.getLogger("vision-service")
+
+# Simple metrics
+metrics = {
+            "total_requests": 0,
+    "total_errors": 0,
+}
 
 # Load the model once at startup
 model = YOLO("yolo11n.pt")
@@ -56,50 +65,77 @@ def auth_me(current_user: dict = Depends(get_current_user)):
     }
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "vision-service"}
 
-@app.get("/check-up")
-def check_up():
-    """Simple health check."""
-    return {"status": "ok"}
-
+@app.get("/metrics")
+def get_metrics():
+    return metrics
 
 
 @app.post("/predict-image")
-async def predict_image(file: UploadFile = File(...),current_user: dict = Depends(get_current_user)):
+async def predict_image(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
     """
     Accept an uploaded image and run YOLO11n on it.
     Returns a JSON list of detections.
     """
-    # Read the file contents
-    contents = await file.read()
+    # ---- monitoring: count requests ----
+    metrics["total_requests"] += 1
+    logger.info(
+        "Received /predict-image request from %s for file %s",
+        current_user.get("email"),
+        file.filename,
+    )
 
-    # Create a temporary file to save the image
-    suffix = Path(file.filename).suffix or ".jpg"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(contents)
-        tmp_path = tmp.name
-
-    detections = run_yolo_on_path(tmp_path)
-
-    # Save to SQLite
-    save_request(filename=file.filename, detections=detections)
-
-    # Save to Firebase
-    firebase_id = fb_save_output(filename=file.filename, detections=detections)
-
-    # publish detections to RabbitMQ for LLM post-processing
     try:
-        publish_detections(file.filename, detections)
-    except Exception as e:
-        # For coursework it's fine to just log and continue
-        print(f"[vision-service] Failed to publish to RabbitMQ: {e}")
+        # Read the file contents
+        contents = await file.read()
 
-    return {
-        "filename": file.filename,
-        "num_detections": len(detections),
-        "detections": detections,
-        "firebase_id": firebase_id,
-    }
+        # Create a temporary file to save the image
+        suffix = Path(file.filename).suffix or ".jpg"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(contents)
+            tmp_path = tmp.name
+
+        detections = run_yolo_on_path(tmp_path)
+
+        # Save to SQLite
+        save_request(filename=file.filename, detections=detections)
+
+        # Save to Firebase
+        firebase_id = fb_save_output(filename=file.filename, detections=detections)
+
+        # publish detections to RabbitMQ for LLM post-processing
+        try:
+            publish_detections(file.filename, detections)
+        except Exception as e:
+            # For coursework it's fine to just log and continue
+            logger.warning("[vision-service] Failed to publish to RabbitMQ: %s", e)
+
+        logger.info(
+            "Finished /predict-image for %s with %d detections",
+            file.filename,
+            len(detections),
+        )
+
+        # ---- keep your original response structure ----
+        return {
+            "filename": file.filename,
+            "num_detections": len(detections),
+            "detections": detections,
+            "firebase_id": firebase_id,
+        }
+
+    except Exception as e:
+        # ---- monitoring: count errors ----
+        metrics["total_errors"] += 1
+        logger.exception("Error in /predict-image for %s: %s", file.filename, e)
+        raise
+
 
 
 

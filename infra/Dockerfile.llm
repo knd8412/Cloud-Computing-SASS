@@ -1,15 +1,69 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir \
-        fastapi uvicorn[standard] pika firebase-admin
+# Install system dependencies for BitNet.cpp
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    git \
+    wget \
+    curl \
+    gnupg \
+    lsb-release \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY services/llm-service /app/services/llm-service
+# Install LLVM/Clang 18
+RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
+    echo "deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-18 main" > /etc/apt/sources.list.d/llvm.list && \
+    apt-get update && \
+    apt-get install -y clang-18 && \
+    rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app/services/llm-service/app
+# Create symlinks for clang and clang++ without version suffix
+RUN ln -s /usr/bin/clang-18 /usr/bin/clang && \
+    ln -s /usr/bin/clang++-18 /usr/bin/clang++
+
+# Set clang as default compiler
+ENV CC=clang
+ENV CXX=clang++
+
+# Upgrade pip
+RUN pip install --no-cache-dir --upgrade pip
+
+# Install API service dependencies
+RUN pip install --no-cache-dir \
+    fastapi \
+    uvicorn[standard] \
+    pika \
+    firebase-admin \
+    pydantic \
+    huggingface_hub
+
+# Clone BitNet repository
+RUN git clone --recursive https://github.com/microsoft/BitNet.git /app/BitNet
+
+WORKDIR /app/BitNet
+
+# Install BitNet.cpp Python requirements
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Download the model (this takes 5-10 minutes - ~2-3GB download)
+RUN huggingface-cli download microsoft/BitNet-b1.58-2B-4T-gguf \
+    --local-dir models/BitNet-b1.58-2B-4T
+
+# Build and quantize the model
+RUN python setup_env.py -md models/BitNet-b1.58-2B-4T -q i2_s
+
+# Set environment variables
+ENV BITNET_PATH=/app/BitNet
+ENV BITNET_MODEL_PATH=/app/BitNet/models/BitNet-b1.58-2B-4T/ggml-model-i2_s.gguf
+
+# Copy service code
+COPY services/llm-service /app/llm-service
+WORKDIR /app/llm-service/app
 
 EXPOSE 8001
 
-ENTRYPOINT ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8001"]
