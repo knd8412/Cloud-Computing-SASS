@@ -17,4 +17,8 @@ runs/
 *.pt
 *.db
 firebase-key.json
+firebase-key-test.json
 get_token.py 
+
+.coverage
+htmlcov
