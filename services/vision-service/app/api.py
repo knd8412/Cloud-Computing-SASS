@@ -1,249 +1,289 @@
-from pathlib import Path
-import tempfile
-import logging
-from typing import List, Optional
-import threading
-
-from fastapi import FastAPI, UploadFile, File, Query, Depends
-from ultralytics import YOLO
+"""
+Vision Service API with HTTPS and API Key Authentication (Stage 11)
+Implements secure endpoints with SSL/TLS encryption and API key validation.
+"""
+import ssl
+from fastapi import FastAPI, File, UploadFile, HTTPException, Depends, Security
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from ultralytics import YOLO
+from datetime import datetime
+import logging
+import os
+from pathlib import Path
+from typing import Optional
 
-# Prometheus imports
-from prometheus_client import Counter, Gauge, start_http_server
-
-from firebase_store import (
-    save_output as fb_save_output,
-    list_outputs as fb_list_outputs,
-    update_output as fb_update_output,
-    delete_output as fb_delete_output,
-)
-
+# Import modules
 from db import save_request, get_recent_requests
 from messaging import publish_detections
 from auth import get_current_user
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='[%(asctime)s] %(name)s %(levelname)s: %(message)s',
-    handlers=[logging.StreamHandler()]
+from api_auth import get_api_key, api_key_header
+from metrics import (
+    images_uploaded, 
+    detections_total,
+    yolo_inference_duration,
+    request_duration
 )
 
-app = FastAPI(
-    title="Vision Service",
-    version="1.0.0",
-    description="YOLO11n-based vision API with Prometheus monitoring"
-)
-
+# Setup logging
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("vision-service")
 
-# ========================================
-# PROMETHEUS METRICS DEFINITIONS
-# ========================================
-# Counter: Tracks total images uploaded
-images_uploaded = Counter(
-    'vision_images_uploaded_total',
-    'Total number of images uploaded to vision service'
+# Initialize FastAPI app
+app = FastAPI(
+    title="Vision Service - Secure API",
+    description="YOLO11n-based object detection with HTTPS and API Key authentication",
+    version="2.0.0 (Stage 11 - Secure)"
 )
 
-# Counter: Tracks total detections made
-detections_made = Counter(
-    'vision_detections_total', 
-    'Total number of object detections made'
-)
+# Load YOLO model
+MODEL_PATH = Path(__file__).parent / "yolo11n.pt"
+logger.info(f"Loading YOLO model from {MODEL_PATH}")
+model = YOLO(str(MODEL_PATH))
+logger.info("✅ YOLO model loaded successfully")
 
-# Gauge: Current RabbitMQ connection status
-rabbitmq_connected = Gauge(
-    'vision_rabbitmq_connected',
-    'RabbitMQ connection status (1=connected, 0=disconnected)'
-)
+# SSL Context (optional - uvicorn will handle this via CLI args)
+# But we keep it for reference
+SSL_CERT = Path("/app/cert.pem")
+SSL_KEY = Path("/app/key.pem")
 
-# Start Prometheus metrics server on port 8002 in background thread
-def start_metrics_server():
-    start_http_server(8002)
-    logger.info("[vision-service] Prometheus metrics server started on port 8002")
-
-threading.Thread(target=start_metrics_server, daemon=True).start()
-
-# ========================================
-# YOLO MODEL SETUP
-# ========================================
-logger.info("[vision-service] Loading YOLO model...")
-model = YOLO("yolo11n.pt")
-logger.info("[vision-service] YOLO model loaded successfully")
+if SSL_CERT.exists() and SSL_KEY.exists():
+    logger.info("✅ SSL certificates found")
+    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_context.load_cert_chain(str(SSL_CERT), keyfile=str(SSL_KEY))
+else:
+    logger.warning("⚠️  SSL certificates not found - will run without HTTPS")
+    ssl_context = None
 
 
-def run_yolo_on_path(image_path: str) -> List[dict]:
-    """Run YOLO on an image file path and return a list of detections."""
-    results = model(image_path)
-    detections: List[dict] = []
-
-    for result in results:
-        for box in result.boxes:
-            cls_id = int(box.cls[0])
-            class_name = result.names[cls_id]
-            conf = float(box.conf[0])
-            detections.append(
-                {"class_name": class_name, "confidence": round(conf, 3)}
-            )
-    
-    # Update Prometheus counter for detections
-    detections_made.inc(len(detections))
-    
-    return detections
+# Response Models
+class HealthResponse(BaseModel):
+    status: str
+    service: str
+    model_loaded: bool
+    https_enabled: bool
+    auth_enabled: bool
+    timestamp: str
 
 
-# ========================================
-# API ENDPOINTS
-# ========================================
+class PredictionResponse(BaseModel):
+    filename: str
+    detections: list
+    detection_count: int
+    timestamp: str
+    user: Optional[dict] = None
 
-@app.get("/health")
-def health():
+
+# ============================================================================
+# PUBLIC ENDPOINTS (No authentication required)
+# ============================================================================
+
+@app.get("/", response_model=HealthResponse)
+async def root():
+    """Public root endpoint - no authentication required"""
     return {
-        "status": "ok", 
+        "status": "running",
         "service": "vision-service",
-        "model": "yolo11n",
         "model_loaded": True,
+        "https_enabled": SSL_CERT.exists(),
+        "auth_enabled": True,
+        "timestamp": datetime.now().isoformat()
     }
 
 
-@app.get("/auth/me")
-def auth_me(current_user: dict = Depends(get_current_user)):
-    """Return current Firebase user info for this service."""
+@app.get("/health", response_model=HealthResponse)
+async def health():
+    """
+    Public health check endpoint - no authentication required.
+    Used by monitoring systems and load balancers.
+    """
     return {
-        "uid": current_user.get("uid"),
-        "email": current_user.get("email"),
-        "firebase_claims": current_user,
+        "status": "healthy",
+        "service": "vision-service", 
+        "model_loaded": model is not None,
+        "https_enabled": SSL_CERT.exists(),
+        "auth_enabled": True,
+        "timestamp": datetime.now().isoformat()
     }
 
 
-@app.post("/predict-image")
-async def predict_image(
+@app.get("/api/v1/public/info")
+async def public_info():
+    """Public endpoint showing API information"""
+    return {
+        "message": "Vision Service API v2.0 with Security",
+        "endpoints": {
+            "public": [
+                "GET /",
+                "GET /health", 
+                "GET /api/v1/public/info"
+            ],
+            "protected": [
+                "POST /api/v1/secure/predict - Requires X-API-Key header",
+                "GET /api/v1/secure/history - Requires X-API-Key header"
+            ]
+        },
+        "authentication": "API Key required for protected endpoints",
+        "header_format": "X-API-Key: your-api-key-here"
+    }
+
+
+# ============================================================================
+# PROTECTED ENDPOINTS (API Key authentication required)
+# ============================================================================
+
+@app.post("/api/v1/secure/predict", response_model=PredictionResponse)
+async def predict_secure(
     file: UploadFile = File(...),
-    send_to_llm: bool = True,
-    current_user: dict = Depends(get_current_user),
+    user: dict = Depends(get_api_key)
 ):
     """
-    Accept an uploaded image and run YOLO11n on it.
-    Returns detection results and publishes to RabbitMQ.
+    **PROTECTED ENDPOINT** - Requires valid X-API-Key header
+    
+    Perform object detection on uploaded image using YOLO11n.
+    Results are saved to database and published to RabbitMQ.
+    
+    Args:
+        file: Image file (JPEG, PNG)
+        user: Authenticated user info (auto-injected from API key)
+        
+    Returns:
+        PredictionResponse with detections and metadata
     """
-    # Increment Prometheus counter
+    logger.info(f"Secure prediction request from user: {user['user_id']}")
+    
+    # Increment metrics
     images_uploaded.inc()
     
-    logger.info(
-        "Received /predict-image request from %s for file %s",
-        current_user.get("email"),
-        file.filename,
-    )
-
-    try:
-        # Read the file contents
-        contents = await file.read()
-
-        # Create a temporary file to save the image
-        suffix = Path(file.filename).suffix or ".jpg"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(contents)
-            tmp_path = tmp.name
-
-        # Run YOLO detection
-        detections = run_yolo_on_path(tmp_path)
-
-        # Save to SQLite
-        save_request(filename=file.filename, detections=detections)
-
-        # Save to Firebase
-        firebase_id = fb_save_output(filename=file.filename, detections=detections)
-
-        # Publish detections to RabbitMQ for LLM post-processing
-        sent_to_llm = False
-        if send_to_llm and len(detections) > 0:
-            try:
-                sent_to_llm = publish_detections(
-                    filename=file.filename,
-                    detections=detections,
-                    user_email=current_user.get("email"),
-                    user_uid=current_user.get("uid"),
-                )
-                
-                if sent_to_llm:
-                    rabbitmq_connected.set(1)  # Mark as connected
-                    logger.info(
-                        "[vision-service] Sent %d detections to LLM queue",
-                        len(detections)
-                    )
-                else:
-                    rabbitmq_connected.set(0)  # Mark as disconnected
-            except Exception as e:
-                rabbitmq_connected.set(0)
-                logger.warning("[vision-service] Failed to publish to RabbitMQ: %s", e)
-
-        logger.info(
-            "Finished /predict-image for %s with %d detections",
-            file.filename,
-            len(detections),
+    # Validate file type
+    if not file.content_type.startswith("image/"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid file type. Please upload an image."
         )
-
+    
+    try:
+        # Save uploaded file temporarily
+        upload_dir = Path("/tmp/uploads")
+        upload_dir.mkdir(exist_ok=True)
+        file_path = upload_dir / file.filename
+        
+        with open(file_path, "wb") as f:
+            content = await file.read()
+            f.write(content)
+        
+        logger.info(f"Processing image: {file.filename}")
+        
+        # Run YOLO detection
+        with yolo_inference_duration.time():
+            results = model(str(file_path))
+        
+        # Extract detections
+        detections = []
+        for result in results:
+            boxes = result.boxes
+            for box in boxes:
+                detection = {
+                    "class_name": result.names[int(box.cls[0])],
+                    "confidence": float(box.conf[0]),
+                    "bbox": box.xyxy[0].tolist() if hasattr(box, 'xyxy') else None
+                }
+                detections.append(detection)
+                detections_total.inc()
+        
+        logger.info(f"Detected {len(detections)} objects in {file.filename}")
+        
+        # Save to database
+        save_request(filename=file.filename, detections=detections)
+        
+        # Publish to RabbitMQ (with user info)
+        publish_detections(
+            filename=file.filename,
+            detections=detections,
+            user_email=user.get('name', 'API User'),
+            user_uid=user['user_id']
+        )
+        
+        # Clean up
+        file_path.unlink()
+        
         return {
             "filename": file.filename,
-            "num_detections": len(detections),
             "detections": detections,
-            "firebase_id": firebase_id,
-            "sent_to_llm": sent_to_llm,
+            "detection_count": len(detections),
+            "timestamp": datetime.now().isoformat(),
+            "user": {
+                "user_id": user['user_id'],
+                "name": user['name']
+            }
         }
-
+        
     except Exception as e:
-        logger.exception("Error in /predict-image for %s: %s", file.filename, e)
-        raise
+        logger.error(f"Error processing image: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
-class VisionUpdateRequest(BaseModel):
-    user_notes: Optional[str] = None
-
+@app.get("/api/v1/secure/history")
+async def get_history_secure(
+    limit: int = 10,
+    user: dict = Depends(get_api_key)
+):
+    """
+    **PROTECTED ENDPOINT** - Requires valid X-API-Key header
     
-@app.get("/history")
-def get_history(
-    limit: int = Query(50, ge=1, le=500),
-    current_user: dict = Depends(get_current_user)
-):
-    """Return up to `limit` most recent vision requests from the database."""
-    items = get_recent_requests(limit=limit)
-    return {"count": len(items), "items": items}
+    Retrieve recent detection history.
+    
+    Args:
+        limit: Number of recent requests to return (max 100)
+        user: Authenticated user info (auto-injected from API key)
+        
+    Returns:
+        List of recent detection requests
+    """
+    logger.info(f"History request from user: {user['user_id']}")
+    
+    if limit > 100:
+        limit = 100
+    
+    history = get_recent_requests(limit=limit)
+    
+    return {
+        "history": history,
+        "count": len(history),
+        "requested_by": user['user_id'],
+        "timestamp": datetime.now().isoformat()
+    }
 
 
-@app.get("/firebase-items")
-def list_firebase_items(
-    limit: int = Query(50, ge=1, le=200),
-    current_user: dict = Depends(get_current_user)
-):
-    """List recent outputs stored in Firebase."""
-    items = fb_list_outputs(limit=limit)
-    return {"count": len(items), "items": items}
+# ============================================================================
+# Metrics Endpoint (Public for Prometheus scraping)
+# ============================================================================
+
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint - public for monitoring"""
+    from fastapi.responses import Response
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-@app.patch("/firebase-items/{item_id}")
-def update_firebase_item(
-    item_id: str,
-    body: VisionUpdateRequest,
-    current_user: dict = Depends(get_current_user)
-):
-    """Update a Firebase record (e.g. add user_notes)."""
-    updates = {}
-    if body.user_notes is not None:
-        updates["user_notes"] = body.user_notes
+# ============================================================================
+# Main - For local testing only (Docker uses uvicorn directly)
+# ============================================================================
 
-    if not updates:
-        return {"status": "no_fields_to_update"}
-
-    fb_update_output(item_id, updates)
-    return {"status": "updated", "id": item_id, "updates": updates}
-
-
-@app.delete("/firebase-items/{item_id}")
-def delete_firebase_item(
-    item_id: str,
-    current_user: dict = Depends(get_current_user)
-):
-    """Delete a Firebase record by its ID."""
-    fb_delete_output(item_id)
-    return {"status": "deleted", "id": item_id}
+if __name__ == "__main__":
+    import uvicorn
+    
+    # Run with HTTPS if certificates exist
+    if ssl_context:
+        uvicorn.run(
+            app,
+            host="0.0.0.0",
+            port=8000,
+            ssl_certfile=str(SSL_CERT),
+            ssl_keyfile=str(SSL_KEY)
+        )
+    else:
+        logger.warning("Running without HTTPS")
+        uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -108,3 +108,34 @@ Where:
 
 Cost per user ≈ Total_Cost / Total_Users
 
+
+
+
+
+
+
+
+
+
+## SSL Certificate Generation
+
+### Windows:
+```cmd
+generate_ssl_certs.bat
+```
+
+### Linux/Mac:
+```bash
+bash generate_ssl_certs.sh
+# or make it executable first:
+chmod +x generate_ssl_certs.sh
+./generate_ssl_certs.sh
+```
+
+### Alternative (Docker - works on both):
+```cmd
+generate_ssl_certs_docker.bat   # Windows
+```
+```bash
+bash generate_ssl_certs_docker.sh   # Linux
+```

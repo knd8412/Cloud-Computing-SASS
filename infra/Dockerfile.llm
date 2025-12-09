@@ -2,13 +2,14 @@ FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
-# Install system dependencies for BitNet.cpp
+# Install system dependencies for BitNet.cpp + OpenSSL and curl
 RUN apt-get update && apt-get install -y \
     build-essential \
     cmake \
     git \
     wget \
     curl \
+    openssl \
     gnupg \
     lsb-release \
     ca-certificates \
@@ -66,6 +67,19 @@ COPY services/llm-service/app /app/llm-service/app
 
 WORKDIR /app/llm-service/app
 
-EXPOSE 8001
+# Expose ports
+# 8001 for HTTPS API
+# 8003 for metrics (HTTP)
+EXPOSE 8001 8003
 
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8001"]
+# Health check using HTTPS with self-signed cert bypass
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f -k https://localhost:8001/health || exit 1
+
+# Run with uvicorn with SSL/TLS enabled
+# SSL certificates are mounted as volumes at /app/cert.pem and /app/key.pem
+CMD ["uvicorn", "api:app", \
+     "--ssl-keyfile", "/app/key.pem", \
+     "--ssl-certfile", "/app/cert.pem", \
+     "--host", "0.0.0.0", \
+     "--port", "8001"]

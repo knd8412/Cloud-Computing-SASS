@@ -1,73 +1,121 @@
 services:
-  rabbitmq:
-    image: rabbitmq:3-management
-    container_name: rabbitmq
-    ports:
-      - "5672:5672"    # AMQP
-      - "15672:15672"  # management UI
-    environment:
-      - RABBITMQ_DEFAULT_USER=guest
-      - RABBITMQ_DEFAULT_PASS=guest
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - ai-network
-
+  # ============================================================================
+  # Vision Service with HTTPS + API Key Authentication (Stage 11)
+  # ============================================================================
   vision-service:
     build:
       context: .
       dockerfile: infra/Dockerfile.vision
     container_name: vision-service
+    ports:
+      - "8000:8000"  # HTTPS API
+      - "8002:8002"  # Metrics (HTTP)
+    volumes:
+      # Mount SSL certificates (generated externally)
+      - ./services/vision-service/cert.pem:/app/cert.pem:ro
+      - ./services/vision-service/key.pem:/app/key.pem:ro
+      - ./firebase-key.json:/app/firebase-key.json:ro
+    environment:
+      - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672/
+      - RABBITMQ_QUEUE=vision_results
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_PORT=5672
+      - ENABLE_HTTPS=true
+      - SSL_CERT_PATH=/app/cert.pem
+      - SSL_KEY_PATH=/app/key.pem
     depends_on:
       rabbitmq:
         condition: service_healthy
-    environment:
-      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
-      - RABBITMQ_QUEUE=vision_results
-      - FIREBASE_KEY_PATH=/app/firebase-key.json
-    volumes:
-      - ./firebase-key.json:/app/firebase-key.json:ro
-    ports:
-      - "8000:8000"  # Main API
-      - "8002:8002"  # Prometheus metrics
     networks:
       - ai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-k", "https://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
 
+  # ============================================================================
+  # LLM Service with HTTPS + API Key Authentication (Stage 11)
+  # ============================================================================
   llm-service:
     build:
       context: .
       dockerfile: infra/Dockerfile.llm
     container_name: llm-service
+    ports:
+      - "8001:8001"  # HTTPS API
+      - "8003:8003"  # Metrics (HTTP)
+    volumes:
+      - ./firebase-key.json:/app/firebase-key.json:ro
+      # Mount SSL certificates for LLM service
+      - ./services/llm-service/cert.pem:/app/cert.pem:ro
+      - ./services/llm-service/key.pem:/app/key.pem:ro
+    environment:
+      - RABBITMQ_URL=amqp://admin:admin123@rabbitmq:5672/
+      - RABBITMQ_QUEUE=vision_results
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_PORT=5672
+      - FIREBASE_KEY_PATH=/app/firebase-key.json
+      - ENABLE_HTTPS=true
+      - SSL_CERT_PATH=/app/cert.pem
+      - SSL_KEY_PATH=/app/key.pem
     depends_on:
       rabbitmq:
         condition: service_healthy
-    environment:
-      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
-      - RABBITMQ_QUEUE=vision_results
-      - FIREBASE_KEY_PATH=/app/firebase-key.json
-    volumes:
-      - ./firebase-key.json:/app/firebase-key.json:ro
-    ports:
-      - "8001:8001"  # Main API
-      - "8003:8003"  # Prometheus metrics
     networks:
       - ai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-k", "https://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
 
-  # Prometheus - Metrics collection
+  # ============================================================================
+  # RabbitMQ Message Broker
+  # ============================================================================
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # Management UI
+    environment:
+      - RABBITMQ_DEFAULT_USER=admin
+      - RABBITMQ_DEFAULT_PASS=admin123
+    networks:
+      - ai-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================================================
+  # Prometheus Monitoring
+  # ============================================================================
   prometheus:
     image: prom/prometheus:latest
     container_name: prometheus
     ports:
       - "9090:9090"
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
     networks:
       - ai-network
+    restart: unless-stopped
 
-  # Grafana - Metrics visualization
+  # ============================================================================
+  # Grafana Visualization
+  # ============================================================================
   grafana:
     image: grafana/grafana:latest
     container_name: grafana
@@ -75,24 +123,38 @@ services:
       - "3000:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
     networks:
       - ai-network
+    restart: unless-stopped
+    depends_on:
+      - prometheus
 
-  # RabbitMQ Exporter - Export RabbitMQ metrics to Prometheus
+  # ============================================================================
+  # RabbitMQ Exporter for Prometheus
+  # ============================================================================
   rabbitmq-exporter:
-    image: kbudde/rabbitmq-exporter
+    image: kbudde/rabbitmq-exporter:latest
     container_name: rabbitmq-exporter
-    environment:
-      RABBIT_URL: http://rabbitmq:15672
-      RABBIT_USER: guest
-      RABBIT_PASSWORD: guest
     ports:
       - "9419:9419"
-    depends_on:
-      - rabbitmq
+    environment:
+      - RABBIT_URL=http://rabbitmq:15672
+      - RABBIT_USER=admin
+      - RABBIT_PASSWORD=admin123
     networks:
       - ai-network
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
 
 networks:
   ai-network:
     driver: bridge
+
+volumes:
+  prometheus-data:
+  grafana-data:

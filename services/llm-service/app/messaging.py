@@ -13,7 +13,7 @@ from bitnet_inference import run_bitnet_inference
 from metrics import messages_processed, rabbitmq_connected, generations_total
 
 # RabbitMQ connection
-RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/")
+RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://admin:admin123@rabbitmq:5672/")
 QUEUE_NAME = "vision_results"
 
 logger = logging.getLogger("llm-service.messaging")
@@ -94,7 +94,7 @@ def _handle_message(body: bytes) -> None:
         
         # Update Prometheus metrics
         messages_processed.inc()
-        generations_total.inc()  # ← ADDED: Track LLM generations
+        generations_total.inc()
         
     except Exception as e:
         logger.exception("BitNet inference failed: %s", e)

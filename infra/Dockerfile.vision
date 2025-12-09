@@ -1,8 +1,8 @@
 FROM python:3.11-slim
 
-# System deps for Ultralytics / OpenCV
+# System deps for Ultralytics / OpenCV + OpenSSL for certificate handling
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg libsm6 libxext6 && \
+    ffmpeg libsm6 libxext6 curl openssl && \
     rm -rf /var/lib/apt/lists/*
 
 # Base workdir
@@ -23,11 +23,25 @@ RUN python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"
 COPY services/vision-service /app/services/vision-service
 COPY data /app/data
 
+# Copy SSL certificates (will be mounted as volumes in docker-compose)
+# These lines are just documentation - actual certs come from volume mounts
+
 # Switch workdir to the app folder so 'uvicorn api:app' works
 WORKDIR /app/services/vision-service/app
 
-# Expose the port FastAPI will listen on
-EXPOSE 8000
+# Expose ports
+# 8000 for HTTPS API
+# 8002 for metrics (HTTP)
+EXPOSE 8000 8002
 
-# Run the FastAPI app
-ENTRYPOINT ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+# Health check using HTTPS with self-signed cert bypass
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f -k https://localhost:8000/health || exit 1
+
+# Run with uvicorn with SSL/TLS enabled
+# SSL certificates are mounted as volumes at /app/cert.pem and /app/key.pem
+CMD ["uvicorn", "api:app", \
+     "--ssl-keyfile", "/app/key.pem", \
+     "--ssl-certfile", "/app/cert.pem", \
+     "--host", "0.0.0.0", \
+     "--port", "8000"]
