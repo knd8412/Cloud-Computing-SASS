@@ -1,3 +1,5 @@
+https://github.com/5CCSACCA/coursework-knd8412
+
 # AI Image Analyzer
 
 Cloud-based microservices system that uses YOLO for object detection and BitNet LLM for generating captions. Built as part of King's College London Cloud Computing coursework.
