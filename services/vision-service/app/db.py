@@ -1,20 +1,22 @@
+"""
+Database operations for Vision Service using SQLite.
+SIMPLE VERSION - Just stores filename and JSON string.
+"""
 import sqlite3
 import json
-from pathlib import Path
-from typing import List, Dict, Any
 from datetime import datetime
+from typing import List, Dict, Any
 
-# Database file will live next to this db.py
-DB_PATH = Path(__file__).parent / "vision_requests.db"
+DB_FILE = "vision_requests.db"
 
 
 def get_connection():
-    # Create a new connection for each call (simple and safe)
-    return sqlite3.connect(DB_PATH)
+    """Get SQLite connection."""
+    return sqlite3.connect(DB_FILE)
 
 
 def init_db() -> None:
-    """Create the table if it doesn't exist."""
+    """Initialize database with table."""
     conn = get_connection()
     try:
         conn.execute(
@@ -22,9 +24,8 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL,
-                filename TEXT,
-                num_detections INTEGER,
-                detections_json TEXT
+                filename TEXT NOT NULL,
+                detections_json TEXT NOT NULL
             );
             """
         )
@@ -33,20 +34,25 @@ def init_db() -> None:
         conn.close()
 
 
-def save_request(filename: str, detections: List[Dict[str, Any]]) -> None:
-    """Insert one request row into the DB."""
+def save_request(filename: str, detections: list) -> None:
+    """
+    Save a vision request to the database.
+    
+    Args:
+        filename: Name of the image file
+        detections: List of detection dictionaries
+    """
     conn = get_connection()
     try:
         created_at = datetime.utcnow().isoformat()
-        num_detections = len(detections)
         detections_json = json.dumps(detections)
-
+        
         conn.execute(
             """
-            INSERT INTO requests (created_at, filename, num_detections, detections_json)
-            VALUES (?, ?, ?, ?);
+            INSERT INTO requests (created_at, filename, detections_json)
+            VALUES (?, ?, ?);
             """,
-            (created_at, filename, num_detections, detections_json),
+            (created_at, filename, detections_json),
         )
         conn.commit()
     finally:
@@ -54,12 +60,20 @@ def save_request(filename: str, detections: List[Dict[str, Any]]) -> None:
 
 
 def get_recent_requests(limit: int = 50) -> List[Dict[str, Any]]:
-    """Return the most recent requests as a list of dicts."""
+    """
+    Retrieve the most recent vision requests from the database.
+    
+    Args:
+        limit: Maximum number of records to return
+    
+    Returns:
+        List of dictionaries containing request data
+    """
     conn = get_connection()
     try:
         cursor = conn.execute(
             """
-            SELECT id, created_at, filename, num_detections, detections_json
+            SELECT id, created_at, filename, detections_json
             FROM requests
             ORDER BY id DESC
             LIMIT ?;
@@ -72,22 +86,19 @@ def get_recent_requests(limit: int = 50) -> List[Dict[str, Any]]:
 
     results: List[Dict[str, Any]] = []
     for row in rows:
-        id_, created_at, filename, num_detections, detections_json = row
-        try:
-            detections = json.loads(detections_json) if detections_json else []
-        except json.JSONDecodeError:
-            detections = []
+        id_, created_at, filename, detections_json = row
+        detections_list = json.loads(detections_json)
         results.append(
             {
                 "id": id_,
                 "created_at": created_at,
                 "filename": filename,
-                "num_detections": num_detections,
-                "detections": detections,
+                "detections": detections_list,
+                "num_detections": len(detections_list)
             }
         )
     return results
 
 
-# Make sure DB exists when this module is imported
+# Initialize database on import
 init_db()

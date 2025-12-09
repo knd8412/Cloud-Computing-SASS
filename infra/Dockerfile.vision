@@ -13,7 +13,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir \
         torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir \
-        ultralytics fastapi uvicorn[standard] python-multipart firebase-admin pika
+        ultralytics fastapi uvicorn[standard] python-multipart firebase-admin pika \
+        prometheus-client
 
         
 RUN python -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"

@@ -1,19 +1,20 @@
 services:
-
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq
     ports:
       - "5672:5672"    # AMQP
-      - "15672:15672"  # Management UI
+      - "15672:15672"  # management UI
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      - RABBITMQ_DEFAULT_USER=guest
+      - RABBITMQ_DEFAULT_PASS=guest
     healthcheck:
-      test: ["CMD", "rabbitmqctl", "status"]
-      interval: 5s
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
       timeout: 5s
-      retries: 10
+      retries: 5
+    networks:
+      - ai-network
 
   vision-service:
     build:
@@ -24,10 +25,16 @@ services:
       rabbitmq:
         condition: service_healthy
     environment:
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      RABBITMQ_QUEUE: vision_results
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBITMQ_QUEUE=vision_results
+      - FIREBASE_KEY_PATH=/app/firebase-key.json
+    volumes:
+      - ./firebase-key.json:/app/firebase-key.json:ro
     ports:
-      - "8000:8000"
+      - "8000:8000"  # Main API
+      - "8002:8002"  # Prometheus metrics
+    networks:
+      - ai-network
 
   llm-service:
     build:
@@ -38,7 +45,54 @@ services:
       rabbitmq:
         condition: service_healthy
     environment:
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      RABBITMQ_QUEUE: vision_results
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBITMQ_QUEUE=vision_results
+      - FIREBASE_KEY_PATH=/app/firebase-key.json
+    volumes:
+      - ./firebase-key.json:/app/firebase-key.json:ro
     ports:
-      - "8001:8001"
+      - "8001:8001"  # Main API
+      - "8003:8003"  # Prometheus metrics
+    networks:
+      - ai-network
+
+  # Prometheus - Metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - ai-network
+
+  # Grafana - Metrics visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    networks:
+      - ai-network
+
+  # RabbitMQ Exporter - Export RabbitMQ metrics to Prometheus
+  rabbitmq-exporter:
+    image: kbudde/rabbitmq-exporter
+    container_name: rabbitmq-exporter
+    environment:
+      RABBIT_URL: http://rabbitmq:15672
+      RABBIT_USER: guest
+      RABBIT_PASSWORD: guest
+    ports:
+      - "9419:9419"
+    depends_on:
+      - rabbitmq
+    networks:
+      - ai-network
+
+networks:
+  ai-network:
+    driver: bridge

@@ -1,10 +1,29 @@
-torch
-torchvision
-ultralytics
-fastapi
-uvicorn[standard]
-python-multipart
-firebase-admin
-pika
-transformers
-accelerate
+# Core dependencies
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+python-multipart==0.0.6
+
+# YOLO and Computer Vision
+torch==2.1.2
+torchvision==0.16.2
+ultralytics==8.1.0
+opencv-python-headless==4.9.0.80
+
+# Message Queue
+pika==1.3.2
+
+# Firebase
+firebase-admin==6.4.0
+
+# Database
+# SQLite is included in Python standard library
+
+# LLM dependencies (for LLM service)
+transformers==4.37.0
+accelerate==0.26.1
+
+# Monitoring
+prometheus-client==0.19.0
+
+# Utilities
+python-dotenv==1.0.0

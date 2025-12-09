@@ -1,3 +1,6 @@
+"""
+Database operations for LLM service using SQLite.
+"""
 import sqlite3
 from pathlib import Path
 from typing import List, Dict, Any
@@ -28,7 +31,15 @@ def init_db() -> None:
         conn.close()
 
 
-def save_request(prompt: str, response: str) -> None:
+def save_request(prompt: str, response: str, metadata: str = None) -> None:
+    """
+    Save a request to the database.
+    
+    Args:
+        prompt: The input prompt
+        response: The generated response
+        metadata: Optional metadata (currently not stored but accepted for compatibility)
+    """
     conn = get_connection()
     try:
         created_at = datetime.utcnow().isoformat()

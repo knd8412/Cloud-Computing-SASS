@@ -1,8 +1,20 @@
 import logging
+import threading
 
 from fastapi import FastAPI, Query, Depends
 from pydantic import BaseModel
-from messaging import start_background_consumer
+
+# Prometheus imports
+from prometheus_client import start_http_server
+
+# Import shared metrics from metrics.py
+from metrics import (
+    generations_total,
+    tokens_generated,
+    inference_duration,
+    rabbitmq_connected,
+    messages_processed
+)
 
 from bitnet_inference import run_bitnet_inference, test_bitnet_setup
 from messaging import start_background_consumer
@@ -24,21 +36,18 @@ logging.basicConfig(
 
 app = FastAPI(
     title="BitNet LLM Service",
-    version="0.2.0",
-    description="BitNet b1.58 1-bit LLM service for efficient CPU-based inference."
+    version="1.0.0",
+    description="BitNet b1.58 1-bit LLM service with Prometheus monitoring"
 )
 
-# Logger for this service
 logger = logging.getLogger("llm-service")
 
-# Simple in-memory metrics
-metrics = {
-    "total_requests": 0,
-    "total_errors": 0,
-    "total_generations": 0,
-    "total_auth_register": 0,
-    "total_tokens_generated": 0,
-}
+# Start Prometheus metrics server on port 8003 in background thread
+def start_metrics_server():
+    start_http_server(8003)
+    logger.info("[llm-service] Prometheus metrics server started on port 8003")
+
+threading.Thread(target=start_metrics_server, daemon=True).start()
 
 
 class RegisterBody(BaseModel):
@@ -48,11 +57,6 @@ class RegisterBody(BaseModel):
 
 @app.on_event("startup")
 def startup_event():
-    try:
-        start_background_consumer()
-    except Exception as e:
-        print(f"[llm-service] Could not start RabbitMQ consumer: {e}")
-    
     # Test BitNet setup
     logger.info("[llm-service] Testing BitNet setup...")
     
@@ -65,11 +69,15 @@ def startup_event():
     except Exception as e:
         logger.exception("[llm-service] Error testing BitNet setup: %s", e)
     
+    # Start RabbitMQ consumer
     try:
         start_background_consumer()
+        rabbitmq_connected.set(1)
         logger.info("[llm-service] RabbitMQ background consumer started")
     except Exception as e:
+        rabbitmq_connected.set(0)
         logger.error("[llm-service] Could not start RabbitMQ consumer: %s", e)
+
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -84,9 +92,7 @@ class LLMUpdateRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    """
-    Standard health endpoint for monitoring.
-    """
+    """Standard health endpoint for monitoring."""
     bitnet_status = test_bitnet_setup()
     return {
         "status": "ok",
@@ -96,41 +102,25 @@ def health():
     }
 
 
-@app.get("/metrics")
-def get_metrics():
-    """
-    Expose simple in-memory metrics.
-    """
-    return metrics
-
-
 @app.post("/generate")
 def generate(
     req: GenerateRequest,
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Accept a JSON body with:
-    - prompt: str (required)
-    - max_tokens: int (optional, default 128)
-    - temperature: float (optional, default 0.7)
-    - conversation_mode: bool (optional, default False)
-    
-    Return the BitNet model's response as JSON.
+    Generate text using BitNet LLM with Prometheus metrics tracking.
     """
-    metrics["total_requests"] += 1
-    metrics["total_generations"] += 1
-
     logger.info(
-        "Received /generate request from %s with prompt length %d (max_tokens=%d, temp=%.2f, conv=%s)",
+        "Received /generate request from %s with prompt length %d",
         current_user.get("email"),
         len(req.prompt) if req.prompt else 0,
-        req.max_tokens,
-        req.temperature,
-        req.conversation_mode,
     )
 
     try:
+        # Track inference time with Prometheus Histogram
+        import time
+        start_time = time.time()
+        
         # Run BitNet inference
         response = run_bitnet_inference(
             prompt=req.prompt,
@@ -138,11 +128,13 @@ def generate(
             temperature=req.temperature,
             conversation_mode=req.conversation_mode,
         )
+        
+        # Record metrics
+        inference_duration.observe(time.time() - start_time)
+        generations_total.inc()
+        tokens_generated.inc(req.max_tokens)  # Approximate
 
-        # Track token count (approximate based on max_tokens since BitNet doesn't return exact count)
-        metrics["total_tokens_generated"] += req.max_tokens
-
-        # Save this request in the SQLite DB
+        # Save to SQLite DB
         save_request(prompt=req.prompt, response=response)
 
         # Save to Firebase
@@ -163,7 +155,6 @@ def generate(
         }
 
     except Exception as e:
-        metrics["total_errors"] += 1
         logger.exception("Error in /generate for user %s: %s", current_user.get("email"), e)
         raise
 
@@ -173,9 +164,7 @@ def history(
     limit: int = Query(50, ge=1, le=500),
     current_user: dict = Depends(get_current_user),
 ):
-    """
-    Return up to `limit` most recent LLM requests from the database.
-    """
+    """Return up to `limit` most recent LLM requests from the database."""
     items = get_recent_requests(limit=limit)
     return {"count": len(items), "items": items}
 
@@ -217,12 +206,7 @@ def delete_firebase_item(
 
 @app.post("/auth/register")
 def register_user(body: RegisterBody):
-    """
-    Create a new Firebase Authentication user.
-    """
-    metrics["total_requests"] += 1
-    metrics["total_auth_register"] += 1
-
+    """Create a new Firebase Authentication user."""
     logger.info("Attempting /auth/register for email=%s", body.email)
 
     try:
@@ -230,16 +214,13 @@ def register_user(body: RegisterBody):
         logger.info("Successfully registered user uid=%s email=%s", user.uid, user.email)
         return {"uid": user.uid, "email": user.email}
     except Exception as e:
-        metrics["total_errors"] += 1
         logger.exception("Error in /auth/register for email=%s: %s", body.email, e)
         raise
 
 
 @app.get("/auth/me")
 def auth_me(current_user: dict = Depends(get_current_user)):
-    """
-    Return basic info about the currently authenticated user.
-    """
+    """Return basic info about the currently authenticated user."""
     return {
         "uid": current_user.get("uid"),
         "email": current_user.get("email"),

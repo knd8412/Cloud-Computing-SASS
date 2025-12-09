@@ -32,14 +32,15 @@ ENV CXX=clang++
 # Upgrade pip
 RUN pip install --no-cache-dir --upgrade pip
 
-# Install API service dependencies
+# Install API service dependencies (INCLUDING prometheus-client!)
 RUN pip install --no-cache-dir \
     fastapi \
     uvicorn[standard] \
     pika \
     firebase-admin \
     pydantic \
-    huggingface_hub
+    huggingface_hub \
+    prometheus-client
 
 # Clone BitNet repository
 RUN git clone --recursive https://github.com/microsoft/BitNet.git /app/BitNet
@@ -61,7 +62,8 @@ ENV BITNET_PATH=/app/BitNet
 ENV BITNET_MODEL_PATH=/app/BitNet/models/BitNet-b1.58-2B-4T/ggml-model-i2_s.gguf
 
 # Copy service code
-COPY services/llm-service /app/llm-service
+COPY services/llm-service/app /app/llm-service/app
+
 WORKDIR /app/llm-service/app
 
 EXPOSE 8001

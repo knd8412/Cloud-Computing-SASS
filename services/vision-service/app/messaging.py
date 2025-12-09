@@ -17,17 +17,19 @@ def _get_connection() -> pika.BlockingConnection:
     return pika.BlockingConnection(params)
 
 
-def publish_detections(image_filename: str, detections: list[dict]) -> None:
+def publish_detections(filename: str, detections: list, user_email: str = "unknown", user_uid: str = "unknown") -> bool:
     """
     Publish detection results to RabbitMQ so that the LLM service can consume them.
 
     The message body is JSON:
     {
-      "image_filename": "<original filename>",
+      "filename": "<original filename>",
       "detections": [
         {"class_name": "...", "confidence": 0.97},
         ...
-      ]
+      ],
+      "user_email": "...",
+      "user_uid": "..."
     }
     """
     # Make sure everything is JSON-serialisable
@@ -41,8 +43,10 @@ def publish_detections(image_filename: str, detections: list[dict]) -> None:
         )
 
     payload = {
-        "image_filename": image_filename,
+        "filename": filename,  # ✅ Fixed: Use 'filename' parameter
         "detections": serialised,
+        "user_email": user_email,  # ✅ Added
+        "user_uid": user_uid,  # ✅ Added
     }
 
     connection = None
@@ -62,9 +66,13 @@ def publish_detections(image_filename: str, detections: list[dict]) -> None:
                 delivery_mode=2  # make message persistent
             ),
         )
-        logger.info("Published YOLO detections to queue '%s' for %s", QUEUE_NAME, image_filename)
+        logger.info("Published YOLO detections to queue '%s' for %s", QUEUE_NAME, filename)
+        return True  # ✅ Added: Return success
+        
     except Exception:
         logger.exception("Failed to publish detections to RabbitMQ")
+        return False  # ✅ Added: Return failure
+        
     finally:
         if connection is not None:
             connection.close()
